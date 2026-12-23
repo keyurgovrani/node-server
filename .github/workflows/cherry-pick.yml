@@ -193,7 +193,10 @@ jobs:
             # fails with "couldn't find remote ref". Left as typed if unresolvable,
             # so a bogus hash still fails where it did before.
             if [[ -n "$COMMIT_HASH" ]]; then
-              COMMIT_HASH=$(gh api "repos/${{ github.repository }}/commits/$COMMIT_HASH" --jq .sha 2>/dev/null || echo "$COMMIT_HASH")
+              # On an HTTP error gh prints the error body to stdout, so keep the output only when gh succeeds.
+              if FULL_SHA=$(gh api "repos/${{ github.repository }}/commits/$COMMIT_HASH" --jq .sha 2>/dev/null); then
+                COMMIT_HASH="$FULL_SHA"
+              fi
             fi
             PR_NUMBER=$(echo "${{ github.event.inputs.pr_number }}" | grep -oE '[0-9]+' || echo "")
             # TARGET_BRANCH: this matrix cell's target (prepare already resolved custom → real name)
@@ -320,10 +323,15 @@ jobs:
           # - gh api: queries the branch endpoint, so this can run before checkout,
           #   which takes `ref: <target>` and would otherwise fail there first
           # - Early exit prevents confusing error messages from git checkout/cherry-pick
-          if gh api "repos/${{ github.repository }}/branches/${{ steps.resolved-target.outputs.branch }}" --silent 2>/dev/null; then
+          # - Only a 404 means the branch is missing. Any other error, such as a rate
+          #   limit or a dead token, is printed instead
+          if ERROR=$(gh api "repos/${{ github.repository }}/branches/${{ steps.resolved-target.outputs.branch }}" --silent 2>&1); then
             echo "✅ Target branch exists."
-          else
+          elif [[ "$ERROR" == *"HTTP 404"* ]]; then
             echo "❌ Branch '${{ steps.resolved-target.outputs.branch }}' does not exist on remote!"
+            exit 1
+          else
+            echo "❌ Could not check branch '${{ steps.resolved-target.outputs.branch }}': $ERROR"
             exit 1
           fi
 
